@@ -149,6 +149,17 @@ pub fn installed_font_definitions(prefer_hans: bool) -> FontDefinitions {
     #[cfg_attr(target_arch = "wasm32", expect(unused_mut))]
     let mut fonts = font_definitions_for(prefer_hans);
     #[cfg(not(target_arch = "wasm32"))]
+    for (slot, data) in crate::system_fonts::user_faces() {
+        // Put the user's face first; the existing stack stays behind it for missing glyphs.
+        let name = format!("user-{slot}");
+        fonts.font_data.insert(name.clone(), data);
+        let family = match slot {
+            "regular" => FontFamily::Proportional,
+            other => FontFamily::Name(other.into()),
+        };
+        fonts.families.entry(family).or_default().insert(0, name);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some(data) = crate::system_fonts::fallback() {
         fonts.font_data.insert(SYSTEM_FALLBACK.to_owned(), data);
         for stack in fonts.families.values_mut() {
