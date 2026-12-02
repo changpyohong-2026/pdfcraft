@@ -499,6 +499,8 @@ pub struct PdfCraftApp {
     fonts_ready: bool,
     /// The installed fonts put the Simplified Chinese faces first (see `theme::font_definitions_for`).
     fonts_cjk: theme::CjkFirst,
+    /// The widget that had keyboard focus last frame (see [`interrupt_ime_on_focus_move`]).
+    ime_focus: Option<egui::Id>,
     /// The window title last sent to the platform.
     pub window_title: String,
     /// The UI control channel, when enabled (`--control`; off by default).
@@ -690,6 +692,7 @@ impl PdfCraftApp {
             styled: false,
             fonts_ready: false,
             fonts_cjk: theme::CjkFirst::Japanese,
+            ime_focus: None,
             control: None,
             bookmark_rename: None,
             last_opened_url: None,
@@ -1546,6 +1549,24 @@ impl PdfCraftApp {
     }
 }
 
+/// When keyboard focus moved straight from one widget to another since last frame, ask the
+/// platform to end any input-method composition, in a pass where the new text field already
+/// publishes its IME request (`PlatformOutput::ime`). Without this, clicking from one form field
+/// to another never set `IMEOutput::should_interrupt_composition` nor turned IME off for a frame
+/// (`tests/korean_ime.rs`), so nothing told the input method that the field changed and a
+/// half-composed syllable could carry on into the new field. With the interrupt, egui-winit turns
+/// IME off and on, which ends the composition (X11: a new input context, which the vendored winit
+/// focuses). Returns the focus to remember for next frame.
+fn interrupt_ime_on_focus_move(ctx: &egui::Context, last: Option<egui::Id>) -> Option<egui::Id> {
+    let now = ctx.memory(|m| m.focused());
+    if let (Some(before), Some(after)) = (last, now)
+        && before != after
+    {
+        ctx.memory_mut(|m| m.interrupt_ime());
+    }
+    now
+}
+
 impl eframe::App for PdfCraftApp {
     /// While files are dragged over the window the system sends no pointer moves, so egui
     /// would keep the place the pointer entered at: tell it where the pointer really is, so the
@@ -1587,6 +1608,7 @@ impl eframe::App for PdfCraftApp {
                 self.fonts_cjk = cjk;
             }
         }
+        self.ime_focus = interrupt_ime_on_focus_move(ctx, self.ime_focus);
         self.sync_theme(ctx);
         // Before taking this frame's drop: the grid must be drawn once with the pointer where
         // the files were let go before the gap is read.
