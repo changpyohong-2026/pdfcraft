@@ -87,7 +87,7 @@ fn plural_russian(n: u64) -> usize {
 }
 
 /// The registry. English first: it is the fallback and the source language.
-pub static LANGUAGES: [LangInfo; 10] = [
+pub static LANGUAGES: [LangInfo; 11] = [
     LangInfo { code: "en", name: "English", source: "", plural: plural_one_other, catalog: OnceLock::new() },
     LangInfo { code: "ja", name: "日本語", source: include_str!("ja.tsv"), plural: plural_none, catalog: OnceLock::new() },
     // Simplified Chinese; `zh`, `zh-CN`, `zh-SG` and `zh-Hans-*` locales resolve here (see `candidates`).
@@ -106,6 +106,8 @@ pub static LANGUAGES: [LangInfo; 10] = [
     LangInfo { code: "ru", name: "Русский", source: include_str!("ru.tsv"), plural: plural_russian, catalog: OnceLock::new() },
     // Telugu; every `te-*` locale (`te-IN`) resolves here.
     LangInfo { code: "te", name: "తెలుగు", source: include_str!("te.tsv"), plural: plural_one_other, catalog: OnceLock::new() },
+    // Korean; every `ko-*` locale (`ko-KR`) resolves here. No grammatical plural: one form.
+    LangInfo { code: "ko", name: "한국어", source: include_str!("ko.tsv"), plural: plural_none, catalog: OnceLock::new() },
 ];
 
 impl LangInfo {
@@ -752,6 +754,48 @@ mod tests {
         let mut restored = crate::PdfCraftApp::default();
         restored.restore(&app.persist());
         assert_eq!(restored.language, "te");
+    }
+
+    #[test]
+    fn korean_is_registered() {
+        let ko = Lang::from_code("ko").expect("ko registered");
+        assert_eq!(ko.name(), "한국어");
+        assert_eq!(normalize_pref("KO"), Some("ko"));
+        assert_eq!(lang_from_tag("ko_KR.UTF-8"), Some(ko));
+        assert_eq!(lang_from_tag("ko-KR"), Some(ko));
+        assert_eq!(first_supported("ko-KR\r\nen-US"), Some(ko));
+        assert_eq!(tr(ko, "File"), "파일");
+        assert_eq!(tr(ko, "Interface language"), "인터페이스 언어");
+        assert_eq!(tr(ko, "보고서.pdf"), "보고서.pdf");
+        assert_eq!((0..=3).map(|n| (ko.0.plural)(n)).collect::<Vec<_>>(), [0, 0, 0, 0]);
+        let mut app = crate::PdfCraftApp::default();
+        app.set_option("language", "ko").unwrap();
+        assert_eq!(app.language, "ko");
+        let mut restored = crate::PdfCraftApp::default();
+        restored.restore(&app.persist());
+        assert_eq!(restored.language, "ko");
+    }
+
+    /// Korean translates every registered command and menu title and every All tools group,
+    /// section and item.
+    #[test]
+    fn korean_covers_commands_and_catalogue() {
+        let ko = Lang::from_code("ko").expect("ko registered");
+        for command in pdfcraft_engine::commands::COMMANDS {
+            assert!(has(ko, command.label), "missing command: {}", command.label);
+            if let Some(menu) = command.menu {
+                assert!(has(ko, menu), "missing menu: {menu}");
+            }
+        }
+        for group in pdfcraft_engine::catalog::TOOL_GROUPS {
+            assert!(has(ko, group.label), "missing group: {}", group.label);
+            for section in group.sections {
+                assert!(has(ko, section.title), "missing section: {}", section.title);
+                for item in section.items {
+                    assert!(has(ko, item.label), "missing item: {}", item.label);
+                }
+            }
+        }
     }
 
     /// Telugu puts the verb last, so it translates "Undo {action}" as a whole phrase; a catalog
