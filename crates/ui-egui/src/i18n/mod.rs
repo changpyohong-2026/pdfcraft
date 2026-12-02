@@ -798,6 +798,26 @@ mod tests {
         }
     }
 
+    /// With an installed Hangul face (theme::HANGUL_FALLBACK), every Korean translation has glyphs
+    /// in every interface family, the user's override faces included.
+    #[test]
+    fn korean_labels_have_glyphs() {
+        let defs = crate::theme::installed_font_definitions(crate::theme::CjkFirst::Korean);
+        if !defs.font_data.contains_key(crate::theme::HANGUL_FALLBACK) {
+            eprintln!("skipping Korean glyph checks: no installed Hangul face");
+            return;
+        }
+        let ko = Lang::from_code("ko").expect("ko registered");
+        let (entries, _) = parse_entries(ko.0.source, ko.0.plural_forms());
+        let labels: String = entries.iter().flat_map(|e| e.translation.chars()).chain(ko.name().chars()).filter(|c| !c.is_control()).collect();
+        use egui::epaint::text::{Fonts, TextOptions};
+        let mut fonts = Fonts::new(TextOptions::default(), defs);
+        for id in [egui::FontId::proportional(13.0), egui::FontId::monospace(13.0), crate::theme::medium(13.0), crate::theme::semibold(17.0)] {
+            let missing: std::collections::BTreeSet<char> = labels.chars().filter(|c| !fonts.has_glyphs(&id, &c.to_string())).collect();
+            assert!(missing.is_empty(), "{id:?} lacks Korean label glyphs: {missing:?}");
+        }
+    }
+
     /// Telugu puts the verb last, so it translates "Undo {action}" as a whole phrase; a catalog
     /// without that entry (Spanish) keeps the verb in front of the action.
     #[test]

@@ -38,10 +38,9 @@ pub fn user_faces() -> Vec<(&'static str, Arc<FontData>)> {
     if std::env::var_os("PDFCRAFT_UI_FONTS").is_some_and(|v| v == "0") {
         return Vec::new();
     }
-    let Some(base) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".config"))) else {
+    let Some(dir) = ui_fonts_dir() else {
         return Vec::new();
     };
-    let dir = base.join("craft-ui-fonts");
     ["regular", "medium", "semibold"]
         .into_iter()
         .filter_map(|slot| {
@@ -58,6 +57,70 @@ pub fn user_faces() -> Vec<(&'static str, Arc<FontData>)> {
             Some((slot, Arc::new(data)))
         })
         .collect()
+}
+
+/// Hangul syllable 한 and compatibility jamo ㄱ (what an input method's preedit shows): a face must
+/// map both to serve Korean labels and composition.
+const HANGUL_PROBES: [char; 2] = ['\u{D55C}', '\u{3131}'];
+
+/// An installed face with Hangul, read once at runtime, never embedded (AGENTS.md §1.4). The
+/// override faces in `~/.config/craft-ui-fonts/` and the embedded faces have no Hangul, so without
+/// it Korean labels and IME preedit show replacement boxes. `None` when
+/// `PDFCRAFT_SYSTEM_FONTS=0` or no candidate fits.
+pub fn hangul() -> Option<Arc<FontData>> {
+    static CACHE: OnceLock<Option<Arc<FontData>>> = OnceLock::new();
+    CACHE.get_or_init(load_hangul).clone()
+}
+
+fn load_hangul() -> Option<Arc<FontData>> {
+    if std::env::var_os("PDFCRAFT_SYSTEM_FONTS").is_some_and(|v| v == "0") {
+        return None;
+    }
+    hangul_candidates().iter().find_map(|path| read_hangul(path))
+}
+
+/// The user's `fallback.ttc`/`fallback.otf`/`fallback.ttf` in the shared craft-ui-fonts folder,
+/// then Noto Sans CJK Regular where Debian and Ubuntu install it (`fonts-noto-cjk`).
+fn hangul_candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(dir) = ui_fonts_dir() {
+        out.extend(["fallback.ttc", "fallback.otf", "fallback.ttf"].iter().map(|f| dir.join(f)));
+    }
+    if !cfg!(any(windows, target_os = "macos")) {
+        out.push(PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"));
+    }
+    out
+}
+
+fn read_hangul(path: &Path) -> Option<Arc<FontData>> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let index = korean_face(&bytes)?;
+    let mut data = FontData::from_owned(bytes);
+    data.index = index;
+    log::info!("interface Hangul fallback: {} (face {index})", path.display());
+    Some(Arc::new(data))
+}
+
+/// In a collection, the Korean proportional face (family name ending in " KR", not Mono) so
+/// shared Han characters take Korean forms; otherwise the first face with Hangul.
+fn korean_face(bytes: &[u8]) -> Option<u32> {
+    use skrifa::MetadataProvider as _;
+    let with_hangul =
+        |index: u32| skrifa::FontRef::from_index(bytes, index).ok().filter(|font| HANGUL_PROBES.iter().all(|&c| font.charmap().map(c).is_some()));
+    let family = |font: &skrifa::FontRef| font.localized_strings(skrifa::string::StringId::FAMILY_NAME).english_or_first().map(|s| s.to_string());
+    let korean = (0..MAX_FACES)
+        .find(|&index| with_hangul(index).and_then(|font| family(&font)).is_some_and(|name| name.ends_with(" KR") && !name.contains("Mono")));
+    korean.or_else(|| (0..MAX_FACES).find(|&index| with_hangul(index).is_some()))
+}
+
+/// `$XDG_CONFIG_HOME/craft-ui-fonts` or `~/.config/craft-ui-fonts`.
+fn ui_fonts_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".config")))?;
+    Some(base.join("craft-ui-fonts"))
 }
 
 /// Well-known locations of faces with broad script coverage, best first.
@@ -124,6 +187,30 @@ mod tests {
         let inter = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
         assert_eq!(face_with(inter, PROBE), None);
         assert_eq!(face_with(inter, 'A'), Some(0));
+    }
+
+    #[test]
+    fn a_face_without_hangul_is_not_a_korean_face() {
+        let inter = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+        assert_eq!(korean_face(inter), None);
+        assert_eq!(korean_face(b"not a font"), None);
+        assert!(read_hangul(Path::new("definitely/not/here.ttc")).is_none());
+    }
+
+    /// On a machine with Debian's Noto Sans CJK collection, the Korean face (index 1 there; JP
+    /// is 0) is picked, not merely the first face with Hangul.
+    #[test]
+    fn the_korean_face_of_a_cjk_collection_is_chosen() {
+        let path = Path::new("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc");
+        let Ok(bytes) = std::fs::read(path) else {
+            eprintln!("skipping: {} is not installed", path.display());
+            return;
+        };
+        use skrifa::MetadataProvider as _;
+        let index = korean_face(&bytes).expect("the collection has Hangul");
+        let font = skrifa::FontRef::from_index(&bytes, index).unwrap();
+        let name = font.localized_strings(skrifa::string::StringId::FAMILY_NAME).english_or_first().unwrap().to_string();
+        assert_eq!(name, "Noto Sans CJK KR");
     }
 
     #[test]

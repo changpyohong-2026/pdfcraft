@@ -129,7 +129,7 @@ fn telugu_ui_text_uses_craft_fonts() {
 #[test]
 fn system_fallback_fills_missing_scripts() {
     assert!(!theme::font_definitions().font_data.contains_key(theme::SYSTEM_FALLBACK));
-    let defs = theme::installed_font_definitions(false);
+    let defs = theme::installed_font_definitions(theme::CjkFirst::Japanese);
     if !defs.font_data.contains_key(theme::SYSTEM_FALLBACK) {
         eprintln!("skipping system_fallback_fills_missing_scripts: no installed fallback font (or PDFCRAFT_SYSTEM_FONTS=0)");
         assert!(defs.families.values().all(|stack| !stack.iter().any(|n| n == theme::SYSTEM_FALLBACK)));
@@ -191,5 +191,37 @@ fn primary_ui_fonts_cover_latin_and_cyrillic_catalogs() {
             missing.dedup();
             assert!(missing.is_empty(), "{code}: {name} lacks {missing:?}");
         }
+    }
+}
+
+/// Korean labels and IME preedit (compatibility jamo) have glyphs in every family once an
+/// installed Hangul face is found, even behind the user's override faces (which lack Hangul),
+/// and in Korean the Hangul face comes before the embedded CJK faces.
+#[test]
+fn korean_ui_text_uses_the_installed_hangul_face() {
+    const KOREAN: &str = "한국어 인터페이스 언어 ㄱㄴㅎㅏ 파일 열기";
+    let defs = theme::installed_font_definitions(theme::CjkFirst::Korean);
+    if !defs.font_data.contains_key(theme::HANGUL_FALLBACK) {
+        eprintln!("skipping korean_ui_text_uses_the_installed_hangul_face: no installed Hangul face (or PDFCRAFT_SYSTEM_FONTS=0)");
+        return;
+    }
+    let cjk: Vec<String> = pdfcraft_fonts::ui_cjk_fonts(false).iter().map(|f| f.name()).collect();
+    for (family, stack) in &defs.families {
+        let hangul = stack.iter().position(|n| n == theme::HANGUL_FALLBACK).expect("every family has the Hangul face");
+        if let Some(first_cjk) = stack.iter().position(|n| cjk.contains(n)) {
+            assert!(hangul < first_cjk, "{family:?}: {stack:?}");
+        }
+    }
+    let other = theme::installed_font_definitions(theme::CjkFirst::Japanese);
+    for (family, stack) in &other.families {
+        let hangul = stack.iter().position(|n| n == theme::HANGUL_FALLBACK).expect("every family has the Hangul face");
+        assert!(stack.iter().skip(hangul).all(|n| !cjk.contains(n)), "{family:?}: Hangul after the CJK faces: {stack:?}");
+    }
+    let mut fonts = Fonts::new(TextOptions::default(), defs);
+    for id in families() {
+        assert!(fonts.has_glyphs(&id, KOREAN), "{id:?} lacks {KOREAN}");
+    }
+    for w in layout_widths(&mut fonts, "한국어") {
+        assert!(w > 13.0 * 0.8 * 3.0, "{w}");
     }
 }

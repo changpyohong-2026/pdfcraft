@@ -131,23 +131,61 @@ pub fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(font_definitions());
 }
 
-/// Install the interface fonts with the CJK fallback order for the UI language (Chinese
-/// first for Simplified Chinese, Japanese first otherwise). Call it when the language
-/// changes; the new faces take effect next frame.
-pub fn install_fonts_for(ctx: &egui::Context, prefer_hans: bool) {
-    ctx.set_fonts(installed_font_definitions(prefer_hans));
+/// Which CJK faces lead the fallback order: the UI language's, so one line of its text is drawn
+/// in one face with one baseline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CjkFirst {
+    /// Japanese faces first (the historical default for every non-CJK language too).
+    Japanese,
+    /// Simplified Chinese faces first.
+    SimplifiedChinese,
+    /// The installed Hangul face ([`HANGUL_FALLBACK`]) before the Japanese and Chinese ones.
+    Korean,
+}
+
+impl CjkFirst {
+    /// The order for a UI language code (`ko`, `zh-hans`, anything else).
+    pub fn for_language(code: &str) -> Self {
+        match code {
+            "zh-hans" => Self::SimplifiedChinese,
+            "ko" => Self::Korean,
+            _ => Self::Japanese,
+        }
+    }
+}
+
+/// Install the interface fonts with the CJK fallback order for the UI language. Call it when the
+/// language changes; the new faces take effect next frame.
+pub fn install_fonts_for(ctx: &egui::Context, cjk: CjkFirst) {
+    ctx.set_fonts(installed_font_definitions(cjk));
 }
 
 /// The name of the installed face [`installed_font_definitions`] may add after the embedded ones.
 pub const SYSTEM_FALLBACK: &str = "system-fallback";
 
-/// What [`install_fonts_for`] installs: [`font_definitions_for`], then, on desktop, one face
-/// already installed on this machine as the last fallback of every family. It only draws
-/// characters no embedded face has (an Arabic file name in a build without craft-fonts);
-/// `PDFCRAFT_SYSTEM_FONTS=0` leaves it out.
-pub fn installed_font_definitions(prefer_hans: bool) -> FontDefinitions {
+/// The name of the installed Hangul face [`installed_font_definitions`] adds to every family.
+pub const HANGUL_FALLBACK: &str = "system-hangul";
+
+/// What [`install_fonts_for`] installs: [`font_definitions_for`], then, on desktop, the user's
+/// interface faces first, an installed Hangul face in every family (before the embedded CJK faces
+/// for Korean, after them otherwise; neither the override faces nor the embedded ones have
+/// Hangul), and one installed face as the last fallback of every family. The installed faces
+/// only draw characters no earlier face has; `PDFCRAFT_SYSTEM_FONTS=0` leaves them out.
+pub fn installed_font_definitions(cjk: CjkFirst) -> FontDefinitions {
     #[cfg_attr(target_arch = "wasm32", expect(unused_mut))]
-    let mut fonts = font_definitions_for(prefer_hans);
+    let mut fonts = font_definitions_for(cjk == CjkFirst::SimplifiedChinese);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(data) = crate::system_fonts::hangul() {
+        fonts.font_data.insert(HANGUL_FALLBACK.to_owned(), data);
+        let cjk_faces: Vec<String> = pdfcraft_fonts::ui_cjk_fonts(false).iter().map(|f| f.name()).collect();
+        for stack in fonts.families.values_mut() {
+            let first_cjk = stack.iter().position(|name| cjk_faces.contains(name));
+            match first_cjk {
+                Some(at) if cjk == CjkFirst::Korean => stack.insert(at, HANGUL_FALLBACK.to_owned()),
+                _ => stack.push(HANGUL_FALLBACK.to_owned()),
+            }
+        }
+    }
     #[cfg(not(target_arch = "wasm32"))]
     for (slot, data) in crate::system_fonts::user_faces() {
         // Put the user's face first; the existing stack stays behind it for missing glyphs.
