@@ -22,3 +22,16 @@ fn winit_focuses_the_x11_input_context_it_replaces() {
     assert!(events.contains("Ok(true) => ime_focus = Some(window_id),"), "a replaced input context is not focused");
     assert!(events.contains("let _ = ime.get_mut().focus(window_id);"), "a replaced input context is not focused");
 }
+
+/// vendor/winit patch (2) (vendor/README.md): a preedit update opens a composition instead of
+/// being dropped, so fcitx5's next Hangul syllable after a commit shows at once.
+#[test]
+fn winit_keeps_preedit_updates_that_start_a_composition() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let events = std::fs::read_to_string(root.join("vendor/winit/src/platform_impl/linux/x11/event_processor.rs")).unwrap();
+    assert!(!events.contains("ImeEvent::Update(text, position) if self.is_composing"), "preedit updates outside a composition are dropped again");
+    assert!(
+        events.contains("ImeEvent::Update(text, position) => {\n                    self.is_composing = true;"),
+        "a preedit update no longer starts a composition"
+    );
+}

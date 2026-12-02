@@ -125,7 +125,12 @@ impl EventProcessor {
                     self.is_composing = true;
                     WindowEvent::Ime(Ime::Preedit("".to_owned(), None))
                 },
-                ImeEvent::Update(text, position) if self.is_composing => {
+                // PdfCraft patch (local, ported from DeckCraft's vendored winit): fcitx5 (XIM
+                // on-the-spot) ends a Hangul syllable with PreeditDone + commit and then draws the
+                // next syllable without a new PreeditStart; an update is itself the start of a
+                // composition, so it is not dropped.
+                ImeEvent::Update(text, position) => {
+                    self.is_composing = true;
                     WindowEvent::Ime(Ime::Preedit(text, Some((position, position))))
                 },
                 ImeEvent::End => {
