@@ -295,7 +295,26 @@ pub fn has(lang: Lang, s: &str) -> bool {
 
 /// Translate an English UI string into the current language ([`tr`] with [`current`]).
 pub fn t(s: &str) -> &str {
-    tr(current(), s)
+    platform_keys(tr(current(), s))
+}
+
+/// Interface strings write shortcuts with the Mac symbols (`⌘O`, `⇧⌘G`). Off the Mac (and the
+/// web, whose bindings follow the Mac's), show them the way the registry labels its commands
+/// (`Shortcut::label`): `Ctrl+O`, `Ctrl+Shift+G`. Each distinct string is converted once.
+pub fn platform_keys(s: &str) -> &str {
+    if cfg!(target_os = "macos") || cfg!(target_arch = "wasm32") || !s.contains(['⌘', '⌥', '⇧']) {
+        return s;
+    }
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, &'static str>>> = std::sync::LazyLock::new(Default::default);
+    let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(done) = cache.get(s) {
+        return done;
+    }
+    let converted: &'static str = Box::leak(
+        s.replace("⇧⌘", "Ctrl+Shift+").replace("⌘-", "Ctrl-").replace('⌘', "Ctrl+").replace('⇧', "Shift+").replace('⌥', "Alt+").into_boxed_str(),
+    );
+    cache.insert(s.to_owned(), converted);
+    converted
 }
 
 /// Translate an English UI string; unknown strings come back unchanged.

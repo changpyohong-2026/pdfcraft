@@ -131,6 +131,14 @@ impl PdfCraftApp {
             Some(crate::canvas::ViewAction::Split) => self.dialog = Some(crate::Dialog::Split),
             Some(crate::canvas::ViewAction::CopyPages { cut }) => self.copy_pages(cut),
             Some(crate::canvas::ViewAction::PastePages) => self.paste_pages(),
+            Some(crate::canvas::ViewAction::Command(id)) => {
+                self.execute(id);
+            }
+            Some(crate::canvas::ViewAction::Markup(id)) => {
+                let tool = self.quick_tool;
+                self.execute(id);
+                self.quick_tool = tool;
+            }
             None => {}
         }
         applied

@@ -2044,3 +2044,7 @@
 	Choose a PNG or JPEG image (up to 4 MiB). Transparency is preserved.	选择 PNG 或 JPEG 图像（最大 4 MiB）。透明度会保留。
 	Couldn't import the signature image: {e}	无法导入签名图像：{e}
 	Go to page…	转到页面…
+# Local: shortcuts (local/shortcuts)
+	Back to the Select tool	返回选择工具
+	Next / previous screen	下一屏/上一屏
+	Next / previous document tab	下一个/上一个文档标签页

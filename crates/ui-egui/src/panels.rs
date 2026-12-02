@@ -874,6 +874,15 @@ fn pages(ui: &mut egui::Ui, t: &Tokens, info: &DocInfo, view: &mut crate::DocVie
                     *nav = Some(Nav::Page(i));
                 }
             }
+            // Right-click: the page commands, on the picked pages or else this page.
+            if !modal {
+                resp.context_menu(|ui| {
+                    if !view.selected.contains(&i) {
+                        view.selected = [i].into();
+                    }
+                    crate::canvas::page_commands_menu(ui, view);
+                });
+            }
         });
         ui.add_space(4.0);
     }

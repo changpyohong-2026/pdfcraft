@@ -4579,3 +4579,7 @@ calendar weekday	We	수
 @plural	{n} step|{n} steps	단계 {n}개
 	−Bin	−Bin
 	● Recording	● 녹화 중
+# Local: shortcuts (local/shortcuts)
+	Back to the Select tool	선택 도구로 돌아가기
+	Next / previous screen	다음 / 이전 화면
+	Next / previous document tab	다음 / 이전 문서 탭

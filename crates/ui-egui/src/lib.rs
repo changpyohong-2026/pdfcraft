@@ -1495,10 +1495,25 @@ impl PdfCraftApp {
         {
             return;
         }
+        // Acrobat's Escape, last in line: once nothing on the page is left to cancel or deselect,
+        // it drops the current tool and goes back to Select. Read before anything below handles
+        // this frame's Escape. (Commenting tools do this themselves: comments::keys.)
+        let escape_to_select = self.dialog.is_none()
+            && !self.palette_open
+            && !self.full_screen
+            && !ctx.egui_wants_keyboard_input()
+            && ctx.input(|i| i.key_pressed(Key::Escape) && i.modifiers.is_none() && !i.pointer.any_down())
+            && !matches!(self.quick_tool, QuickTool::Select | QuickTool::Hand | QuickTool::Comment(_))
+            && self.active.and_then(|i| self.views.get(i)).is_some_and(|v| v.escape_is_free());
         self.registry_shortcuts(ctx);
         if self.full_screen && ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.set_full_screen(ctx, false);
         }
+        if escape_to_select {
+            self.quick_tool = QuickTool::Select;
+            self.space_hand = None;
+        }
+        self.tab_keys(ctx);
         if let Some(i) = self.active {
             // Select all belongs to the document or page grid, unless a text field or
             // overlay owns the keyboard. Other canvas shortcuts keep their own handling.
@@ -1512,6 +1527,28 @@ impl PdfCraftApp {
             self.tool_keys(i, ctx);
             canvas::shortcuts(&mut self.views[i], ctx);
         }
+    }
+
+    /// Ctrl+Tab / Ctrl+Shift+Tab: the next / previous document tab, wrapping around (Acrobat).
+    /// Not while a text field, a dialog or the palette has the keyboard.
+    fn tab_keys(&mut self, ctx: &egui::Context) {
+        use egui::{Key, KeyboardShortcut, Modifiers};
+        if self.views.is_empty() || self.dialog.is_some() || self.palette_open || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let back = ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab)));
+        let next = !back && ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Tab)));
+        if !(back || next) {
+            return;
+        }
+        let n = self.views.len();
+        self.active = Some(match self.active {
+            Some(a) if next => (a + 1) % n,
+            Some(a) => (a + n - 1) % n,
+            None if next => 0,
+            None => n - 1,
+        });
+        self.combine_tab.focused = false;
     }
 }
 
@@ -1529,6 +1566,18 @@ impl PdfCraftApp {
             self.space_hand = None;
             if self.quick_tool == QuickTool::Hand {
                 self.quick_tool = previous;
+            }
+        }
+        // Enter / Shift+Enter: Acrobat's Next screen / Previous screen, with the Select or Hand
+        // tool (other tools give Enter its own meaning, e.g. finishing a polygon) and only while
+        // no widget (a focused button) would take the Enter itself.
+        if free && matches!(self.quick_tool, QuickTool::Select | QuickTool::Hand) && ctx.memory(|m| m.focused().is_none()) {
+            let (next, previous) = ctx.input_mut(|input| {
+                let previous = input.consume_key(egui::Modifiers::SHIFT, Key::Enter);
+                (input.consume_key(egui::Modifiers::NONE, Key::Enter), previous)
+            });
+            if next || previous {
+                canvas::screen_step(&mut self.views[i], next);
             }
         }
         if !free || !plain {
@@ -1609,6 +1658,12 @@ impl eframe::App for PdfCraftApp {
             }
         }
         self.ime_focus = interrupt_ime_on_focus_move(ctx, self.ime_focus);
+        // Ctrl+= / Ctrl+- / Ctrl+0 zoom the document (canvas::shortcuts), never egui's whole
+        // interface, which egui would do at the end of a frame where nothing took the keys (a text
+        // field has the keyboard, or no document is open).
+        if ctx.options(|o| o.zoom_with_keyboard) {
+            ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        }
         self.sync_theme(ctx);
         // Before taking this frame's drop: the grid must be drawn once with the pointer where
         // the files were let go before the gap is read.

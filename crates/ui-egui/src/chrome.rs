@@ -212,10 +212,16 @@ fn main_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 }
                 ui.separator();
                 ui.label(egui::RichText::new(tl!("Page navigation")).color(t.text_faint).small());
-                if ui.add_enabled(!v.back.is_empty(), egui::Button::new(tl!("Previous view")).shortcut_text("⌘[")).clicked() {
+                if ui
+                    .add_enabled(!v.back.is_empty(), egui::Button::new(tl!("Previous view")).shortcut_text(crate::i18n::platform_keys("⌘[")))
+                    .clicked()
+                {
                     v.view_history(false);
                 }
-                if ui.add_enabled(!v.forward.is_empty(), egui::Button::new(tl!("Next view")).shortcut_text("⌘]")).clicked() {
+                if ui
+                    .add_enabled(!v.forward.is_empty(), egui::Button::new(tl!("Next view")).shortcut_text(crate::i18n::platform_keys("⌘]")))
+                    .clicked()
+                {
                     v.view_history(true);
                 }
                 ui.separator();

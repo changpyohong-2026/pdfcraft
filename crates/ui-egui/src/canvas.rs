@@ -309,6 +309,11 @@ pub enum ViewAction {
     },
     /// Paste copied pages after the selection.
     PastePages,
+    /// Run a registered command (a context-menu item).
+    Command(&'static str),
+    /// Mark the selected text with a markup command (`comment.highlight`, …) without leaving
+    /// the current tool, as the text selection's context menu does.
+    Markup(&'static str),
 }
 
 impl DocView {
@@ -426,6 +431,27 @@ impl DocView {
     }
 
     /// Pages an organize command acts on: the selection, or the current page.
+    /// Nothing on the page that Escape would cancel or deselect first: no text selection, find
+    /// bar, comment, link, field, added content, image, gesture or typing box. Escape then
+    /// drops the current tool and goes back to Select (Acrobat).
+    pub(crate) fn escape_is_free(&self) -> bool {
+        self.selection.is_none()
+            && self.find.is_none()
+            && self.comments.selected.is_none()
+            && self.comments.gesture.is_none()
+            && self.comments.composer.is_none()
+            && self.links.selected.is_none()
+            && self.content.selected.is_none()
+            && self.content.draft.is_none()
+            && self.prepare.selected.is_none()
+            && self.forms.focus.is_none()
+            && self.fill_text.is_none()
+            && self.measure.points.is_empty()
+            && self.image_selection.is_none()
+            && self.line_editor.is_none()
+            && self.marquee.is_none()
+    }
+
     pub fn target_pages(&self) -> Vec<usize> {
         if self.selected.is_empty() { vec![self.current] } else { self.selected.iter().copied().collect() }
     }
@@ -1087,6 +1113,17 @@ pub fn shortcuts(view: &mut DocView, ctx: &egui::Context) {
     if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F))) {
         view.open_find();
     }
+    // F3 / Shift+F3: next / previous match (Acrobat's Find next), also from the find field.
+    // Without a find bar, F3 opens it.
+    let shift_f3 = ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::SHIFT, Key::F3)));
+    let f3 = ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::NONE, Key::F3)));
+    if f3 || shift_f3 {
+        if view.find.is_some() {
+            view.find_step(f3);
+        } else {
+            view.open_find();
+        }
+    }
     if ctx.egui_wants_keyboard_input() {
         return;
     }
@@ -1143,20 +1180,23 @@ pub fn shortcuts(view: &mut DocView, ctx: &egui::Context) {
             view.find = None;
         }
     }
-    if key(Key::Home) {
+    let (command, shift) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift));
+    // Acrobat: Home / End, and Ctrl+Shift+Page Up / Page Down (or Ctrl+Shift+↑ / ↓), go to the
+    // first / last page.
+    let first_last = command && shift;
+    if key(Key::Home) || (first_last && (key(Key::PageUp) || key(Key::ArrowUp))) {
         view.go_to_page(0);
     }
-    if key(Key::End) {
+    if key(Key::End) || (first_last && (key(Key::PageDown) || key(Key::ArrowDown))) {
         view.go_to_page(usize::MAX);
     }
     // As in Acrobat: → / ← go to the next / previous page in every layout (#185), and so do
     // ⌘Page Down / ⌘Page Up, or plain Page Down / Page Up in single-page view.
-    let command = ctx.input(|i| i.modifiers.command);
     let scrolls = view.layout != PageLayout::Single;
-    if key(Key::ArrowRight) || (key(Key::PageDown) && (command || !scrolls)) {
+    if key(Key::ArrowRight) || (key(Key::PageDown) && !first_last && (command || !scrolls)) {
         view.step_page(true);
     }
-    if key(Key::ArrowLeft) || (key(Key::PageUp) && (command || !scrolls)) {
+    if key(Key::ArrowLeft) || (key(Key::PageUp) && !first_last && (command || !scrolls)) {
         view.step_page(false);
     }
     // ↓ / ↑ scroll a line, and Page Down / Page Up a screen where the pages scroll.
@@ -1168,6 +1208,106 @@ pub fn shortcuts(view: &mut DocView, ctx: &egui::Context) {
                 view.key_scroll += by;
             }
         }
+    }
+}
+
+/// The page thumbnails' context menu items (Acrobat: Insert Pages, Delete Pages, Extract
+/// Pages, Rotate Pages), acting on the selected pages. The app checks each command's
+/// permissions when it runs.
+pub(crate) fn page_commands_menu(ui: &mut egui::Ui, view: &mut DocView) {
+    for id in ["page.insert", "page.insert_blank", "page.delete", "page.extract", "page.rotate", "page.rotate_ccw"] {
+        let Some(spec) = pdfcraft_engine::commands::command(id) else { continue };
+        if ui.button(crate::i18n::menu_label(id, spec.label)).clicked() {
+            view.pending_action = Some(ViewAction::Command(id));
+            ui.close();
+        }
+    }
+}
+
+/// A context-menu item for a registered command: its translated label, its shortcut and whether
+/// it can run now come from the registry.
+fn command_item(
+    ui: &mut egui::Ui,
+    id: &'static str,
+    enabled: &dyn Fn(&pdfcraft_engine::commands::CommandSpec) -> bool,
+    action: &mut Option<comments::CanvasAction>,
+) {
+    let Some(spec) = pdfcraft_engine::commands::command(id) else { return };
+    let mac = cfg!(target_os = "macos") || cfg!(target_arch = "wasm32");
+    let label = crate::i18n::menu_label(id, spec.label);
+    let mut button = egui::Button::new(label);
+    if let Some(s) = spec.shortcut {
+        button = button.shortcut_text(s.label(mac));
+    }
+    if ui.add_enabled(enabled(spec), button).clicked() {
+        *action = Some(comments::CanvasAction::Command(id));
+        ui.close();
+    }
+}
+
+/// The page's context menu (Acrobat: right-click on a page with the Select or Hand tool), with
+/// the text selection's items first when text is selected.
+fn page_context_menu(
+    ui: &mut egui::Ui,
+    view: &mut DocView,
+    tool: QuickTool,
+    enabled: &dyn Fn(&pdfcraft_engine::commands::CommandSpec) -> bool,
+) -> Option<comments::CanvasAction> {
+    let mut action = None;
+    let mac = cfg!(target_os = "macos") || cfg!(target_arch = "wasm32");
+    if let Some(text) = view.selected_text() {
+        if ui.add(egui::Button::new(tl!("Copy")).shortcut_text(crate::i18n::platform_keys("⌘C"))).clicked() {
+            ui.ctx().copy_text(text);
+            ui.close();
+        }
+        for id in ["comment.highlight", "comment.underline", "comment.strikeout"] {
+            let Some(spec) = pdfcraft_engine::commands::command(id) else { continue };
+            if ui.add_enabled(enabled(spec), egui::Button::new(crate::i18n::menu_label(id, spec.label))).clicked() {
+                action = Some(comments::CanvasAction::Markup(id));
+                ui.close();
+            }
+        }
+        ui.separator();
+    }
+    if ui.add(egui::Button::selectable(tool == QuickTool::Select, tl!("Select (V)"))).clicked() {
+        action = Some(comments::CanvasAction::Tool(QuickTool::Select));
+        ui.close();
+    }
+    if ui.add(egui::Button::selectable(tool == QuickTool::Hand, tl!("Hand (H)"))).clicked() {
+        action = Some(comments::CanvasAction::Tool(QuickTool::Hand));
+        ui.close();
+    }
+    command_item(ui, "view.marquee_zoom", enabled, &mut action);
+    ui.separator();
+    let last = view.page_count.saturating_sub(1);
+    if ui.add_enabled(view.current > 0, egui::Button::new(tl!("Previous page")).shortcut_text("←")).clicked() {
+        view.step_page(false);
+        ui.close();
+    }
+    if ui.add_enabled(view.current < last, egui::Button::new(tl!("Next page")).shortcut_text("→")).clicked() {
+        view.step_page(true);
+        ui.close();
+    }
+    let rotate_key = if mac { "⇧⌘+".to_string() } else { "Ctrl+Shift+Plus".to_string() };
+    if ui.add(egui::Button::new(tl!("Rotate view clockwise")).shortcut_text(rotate_key)).clicked() {
+        view.rotate_view(true);
+        ui.close();
+    }
+    ui.separator();
+    command_item(ui, "print.dialog", enabled, &mut action);
+    command_item(ui, "edit.find", enabled, &mut action);
+    command_item(ui, "file.properties", enabled, &mut action);
+    action
+}
+
+/// Acrobat's Next screen / Previous screen (Enter / Shift+Enter): a screen down or up where the
+/// pages scroll (as Page Down / Page Up), the next or previous page in single-page view.
+pub fn screen_step(view: &mut DocView, forward: bool) {
+    if view.layout == PageLayout::Single {
+        view.step_page(forward);
+    } else {
+        let screen = (view.viewport_h - KEY_SCROLL_LINE).max(KEY_SCROLL_LINE);
+        view.key_scroll += if forward { screen } else { -screen };
     }
 }
 
@@ -1189,6 +1329,7 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
     }
     let Some(doc) = app.session.get(app.views[index].id) else { return };
     let info = &doc.info;
+    let (session, doc_id) = (&app.session, app.views[index].id);
     if info.pages.is_empty() {
         app.views[index].auto_scroll.cancel();
         ui.centered_and_justified(|ui| ui.label(tl!("This document has no pages.")));
@@ -1897,7 +2038,17 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
                 }
                 return;
             }
-            canvas_action = comments::context_menu(ui, view, info, prefs, allowed);
+            // The page's own items (Acrobat's page menu), unless a comment was right-clicked.
+            let on_comment =
+                view.comments.selected.is_some_and(|(p, i)| info.annotations.iter().any(|a| a.page == p && a.index == i && a.in_reply_to.is_none()));
+            if !on_comment {
+                let enabled = |spec: &pdfcraft_engine::commands::CommandSpec| pdfcraft_engine::commands::is_enabled(spec, session, Some(doc_id));
+                canvas_action = page_context_menu(ui, view, tool, &enabled);
+                ui.separator();
+            }
+            if let Some(a) = comments::context_menu(ui, view, info, prefs, allowed) {
+                canvas_action = Some(a);
+            }
         });
         (wanted, visible_now)
     });
@@ -2003,6 +2154,12 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
         Some(comments::CanvasAction::Edit(e)) => view.pending_edit = Some(*e),
         Some(comments::CanvasAction::OpenComments) => app.right = Some(RightPanel::Comments),
         Some(comments::CanvasAction::Properties(p, i)) => open_props = Some((p, i)),
+        Some(comments::CanvasAction::Command(id)) => view.pending_action = Some(ViewAction::Command(id)),
+        Some(comments::CanvasAction::Markup(id)) => view.pending_action = Some(ViewAction::Markup(id)),
+        Some(comments::CanvasAction::Tool(t)) => {
+            tool = t;
+            app.space_hand = None;
+        }
         None => {}
     }
     match clicked_link {
@@ -2796,6 +2953,8 @@ fn organize_grid(
                         view.pending_action = Some(ViewAction::PastePages);
                         ui.close();
                     }
+                    ui.separator();
+                    page_commands_menu(ui, view);
                 });
             }
         }

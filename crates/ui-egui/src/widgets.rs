@@ -70,7 +70,7 @@ pub fn search_box(ui: &mut egui::Ui, placeholder: &str, width: f32) -> Response 
 }
 
 pub fn menu_item(ui: &mut egui::Ui, label: &str, shortcut: &str) -> Response {
-    ui.add(egui::Button::new(label).shortcut_text(shortcut))
+    ui.add(egui::Button::new(label).shortcut_text(crate::i18n::platform_keys(shortcut)))
 }
 
 pub fn section_title(ui: &mut egui::Ui, text: &str) {

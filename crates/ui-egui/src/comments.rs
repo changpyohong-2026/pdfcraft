@@ -1292,6 +1292,12 @@ pub enum CanvasAction {
     OpenComments,
     /// Comment Properties for (page, index).
     Properties(usize, usize),
+    /// Run a registered command (page and text-selection menus).
+    Command(&'static str),
+    /// Mark the text selection with a markup command, keeping the current tool.
+    Markup(&'static str),
+    /// Switch the quick tool.
+    Tool(QuickTool),
 }
 
 /// A grid of colour swatches; returns the one clicked.
