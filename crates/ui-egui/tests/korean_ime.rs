@@ -68,12 +68,15 @@ fn commit(text: &str) -> Event {
     Event::Ime(ImeEvent::Commit(text.to_owned()))
 }
 
-/// One frame with these events.
+/// One frame with these events. While a syllable is composed in one field, the shell must never
+/// ask the platform to interrupt the composition (that would drop jamo on X11).
 fn frame(h: &mut Harness<'static, PdfCraftApp>, events: Vec<Event>) {
     for e in events {
         h.event(e);
     }
     h.run_steps(1);
+    let ime = h.output().platform_output.ime.expect("the focused field keeps asking for IME");
+    assert!(!ime.should_interrupt_composition, "a composition frame interrupted the input method");
 }
 
 #[test]
